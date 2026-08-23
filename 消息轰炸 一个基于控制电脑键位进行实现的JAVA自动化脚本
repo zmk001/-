@@ -1,0 +1,293 @@
+package org.example;
+
+import javax.swing.*;
+import javax.swing.border.Border;
+import javax.swing.border.CompoundBorder;
+import javax.swing.border.EmptyBorder;
+import javax.swing.border.LineBorder;
+import java.awt.*;
+import java.awt.event.*;
+
+public class DelayedPasteSimulator {
+    private static int loopCount;
+    private static int delayBetweenOperations;
+    private static volatile boolean isTerminated = false;
+    // 鼠标位置监听相关：记录初始位置+位置变化阈值（避免微小抖动误判）
+    private static Point initialMousePos;
+    private static final int MOUSE_MOVE_THRESHOLD = 5; // 鼠标移动超过5像素即判定为“移动”
+
+    // 配色方案
+    private static final Color PRIMARY_BLUE = new Color(49, 130, 246);
+    private static final Color LIGHT_GRAY_BG = new Color(245, 247, 250);
+    private static final Color WARNING_BG = new Color(255, 245, 245);
+    private static final Color WARNING_BORDER = new Color(239, 68, 68);
+    private static final Color FIELD_BORDER = new Color(209, 213, 219);
+
+    public static void main(String[] args) {
+        try {
+            // 统一系统外观和字体，确保UI一致性
+            UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName());
+            Font defaultFont = new Font("Microsoft YaHei", Font.PLAIN, 13);
+            UIManager.put("Label.font", defaultFont);
+            UIManager.put("TextField.font", defaultFont);
+            UIManager.put("Button.font", defaultFont);
+        } catch (Exception e) {
+            // 异常时回退到默认配置
+        }
+        showInputDialog();
+    }
+
+    // 显示参数设置弹窗
+    private static void showInputDialog() {
+        JPanel mainPanel = new JPanel(new BorderLayout(15, 15));
+        mainPanel.setBorder(new EmptyBorder(15, 15, 15, 15));
+        mainPanel.setBackground(LIGHT_GRAY_BG);
+
+        // 标题（醒目蓝色+加粗）
+        JLabel titleLabel = new JLabel("操作参数设置");
+        titleLabel.setFont(new Font("Microsoft YaHei", Font.BOLD, 16));
+        titleLabel.setForeground(PRIMARY_BLUE);
+        mainPanel.add(titleLabel, BorderLayout.NORTH);
+
+        // 表单面板
+        JPanel formPanel = new JPanel(new GridBagLayout());
+        formPanel.setBackground(LIGHT_GRAY_BG);
+        GridBagConstraints gbc = new GridBagConstraints();
+        gbc.insets = new Insets(8, 0, 8, 10);
+        gbc.anchor = GridBagConstraints.WEST;
+        gbc.fill = GridBagConstraints.HORIZONTAL;
+        gbc.gridy = 0;
+
+        // 1. 循环次数输入
+        gbc.gridx = 0;
+        JLabel countLabel = new JLabel("循环次数:");
+        countLabel.setForeground(new Color(55, 65, 81));
+        formPanel.add(countLabel, gbc);
+
+        gbc.gridx = 1;
+        gbc.weightx = 1.0;
+        JTextField countField = new JTextField(15);
+        countField.setBorder(new LineBorder(FIELD_BORDER, 1));
+        countField.setPreferredSize(new Dimension(120, 30));
+        formPanel.add(countField, gbc);
+
+        // 2. 每次操作等待时间输入
+        gbc.gridy = 1;
+        gbc.gridx = 0;
+        gbc.weightx = 0.0;
+        JLabel delayLabel = new JLabel("每次操作后等待时间(毫秒):");
+        delayLabel.setForeground(new Color(55, 65, 81));
+        formPanel.add(delayLabel, gbc);
+
+        gbc.gridx = 1;
+        gbc.weightx = 1.0;
+        JTextField delayField = new JTextField(15);
+        delayField.setBorder(new LineBorder(FIELD_BORDER, 1));
+        delayField.setPreferredSize(new Dimension(120, 30));
+        formPanel.add(delayField, gbc);
+
+        mainPanel.add(formPanel, BorderLayout.CENTER);
+
+        // 注意事项面板
+        JPanel warningPanel = new JPanel(new BorderLayout());
+        warningPanel.setBackground(WARNING_BG);
+        warningPanel.setBorder(new CompoundBorder(
+                new LineBorder(WARNING_BORDER, 1, true),
+                new EmptyBorder(12, 12, 12, 12)));
+
+        JLabel instructionLabel = new JLabel(
+                "<html><body style='line-height:1.6'>" +
+                        "<span style='color:red;font-weight:bold;font-size:14px'>注意：</span><br>" +
+                        "<span style='color:red;font-size:13px'>1. 点击“确认执行”后，将等待5秒再启动操作<br>" +
+                        "2. 请在此期间将鼠标移至需要发送消息的输入框并保持不动<br>" +
+                        "3. 执行过程中，<strong>移动鼠标（任意方向）即可立即终止操作</strong></span>" +
+                        "</body></html>");
+        warningPanel.add(instructionLabel, BorderLayout.CENTER);
+        mainPanel.add(warningPanel, BorderLayout.SOUTH);
+
+        // 按钮面板
+        JPanel buttonPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
+        buttonPanel.setBackground(LIGHT_GRAY_BG);
+
+        // 【修改点】调整“确认执行”按钮样式：蓝色细边框 + 黑色字体
+        JButton confirmButton = new JButton("确认执行");
+        confirmButton.setBackground(LIGHT_GRAY_BG); // 与面板背景一致，突出边框
+        confirmButton.setForeground(Color.BLACK);    // 黑色字体
+        confirmButton.setFocusPainted(false);        // 移除焦点边框
+        confirmButton.setPreferredSize(new Dimension(120, 35));
+        // 蓝色细边框 + 内边距（让文字不贴边）
+        confirmButton.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(PRIMARY_BLUE, 1), // 1像素蓝色边框
+                BorderFactory.createEmptyBorder(5, 15, 5, 15)   // 上下左右内边距
+        ));
+
+        // 【修改点】悬停效果：背景变浅蓝，保持边框和字体颜色
+        confirmButton.addMouseListener(new MouseAdapter() {
+            @Override
+            public void mouseEntered(MouseEvent e) {
+                confirmButton.setBackground(new Color(230, 240, 255)); // 浅蓝hover背景
+            }
+
+            @Override
+            public void mouseExited(MouseEvent e) {
+                confirmButton.setBackground(LIGHT_GRAY_BG); // 恢复原背景
+            }
+        });
+
+        buttonPanel.add(confirmButton);
+        mainPanel.add(buttonPanel, BorderLayout.EAST);
+
+        // 对话框配置
+        final JDialog dialog = new JDialog((Frame) null, "自动粘贴设置", true);
+        dialog.setDefaultCloseOperation(JDialog.DO_NOTHING_ON_CLOSE);
+        dialog.setResizable(false);
+
+        // 确认按钮点击事件
+        confirmButton.addActionListener(e -> {
+            try {
+                loopCount = Integer.parseInt(countField.getText().trim());
+                delayBetweenOperations = Integer.parseInt(delayField.getText().trim());
+
+                if (loopCount <= 0 || delayBetweenOperations < 0) {
+                    JOptionPane.showMessageDialog(dialog,
+                            "请输入有效的数值（次数>0，时间≥0）",
+                            "输入错误",
+                            JOptionPane.ERROR_MESSAGE);
+                    return;
+                }
+
+                dialog.dispose();
+                JOptionPane.showMessageDialog(null,
+                        "即将在5秒后开始执行，请准备：\n1. 将鼠标移至目标输入框\n2. 执行中移动鼠标即可终止",
+                        "准备执行",
+                        JOptionPane.INFORMATION_MESSAGE);
+
+                Thread.sleep(5000);
+                executeOperations();
+
+            } catch (NumberFormatException ex) {
+                JOptionPane.showMessageDialog(dialog,
+                        "请输入有效的整数",
+                        "输入错误",
+                        JOptionPane.ERROR_MESSAGE);
+            } catch (InterruptedException ex) {
+                System.err.println("准备阶段被中断: " + ex.getMessage());
+            }
+        });
+
+        // 窗口关闭处理
+        dialog.addWindowListener(new WindowAdapter() {
+            @Override
+            public void windowClosing(WindowEvent e) {
+                int result = JOptionPane.showConfirmDialog(dialog,
+                        "确定要退出程序吗？",
+                        "确认退出",
+                        JOptionPane.YES_NO_OPTION);
+                if (result == JOptionPane.YES_OPTION) {
+                    System.exit(0);
+                }
+            }
+        });
+
+        dialog.getContentPane().add(mainPanel);
+        dialog.pack();
+        dialog.setLocationRelativeTo(null);
+        dialog.setVisible(true);
+    }
+
+    // 执行粘贴+回车操作
+    private static void executeOperations() {
+        try {
+            Robot robot = new Robot();
+            System.out.println("开始执行操作：共" + loopCount + "次，每次间隔" + delayBetweenOperations + "毫秒");
+            System.out.println("提示：移动鼠标即可终止操作");
+
+            initialMousePos = MouseInfo.getPointerInfo().getLocation();
+            startMouseMoveListener();
+
+            for (int i = 0; i < loopCount; i++) {
+                if (isTerminated) {
+                    System.out.println("检测到鼠标移动，终止操作");
+                    JOptionPane.showMessageDialog(null, "操作已终止（检测到鼠标移动）", "已终止", JOptionPane.INFORMATION_MESSAGE);
+                    return;
+                }
+
+                robot.keyPress(KeyEvent.VK_CONTROL);
+                robot.keyPress(KeyEvent.VK_V);
+                robot.keyRelease(KeyEvent.VK_V);
+                robot.keyRelease(KeyEvent.VK_CONTROL);
+                robot.delay(100);
+
+                robot.keyPress(KeyEvent.VK_ENTER);
+                robot.keyRelease(KeyEvent.VK_ENTER);
+
+                System.out.println("已完成第" + (i + 1) + "次操作");
+
+                if (i < loopCount - 1 && !isTerminated) {
+                    int remainingDelay = delayBetweenOperations;
+                    while (remainingDelay > 0 && !isTerminated) {
+                        int sleepTime = Math.min(remainingDelay, 50);
+                        robot.delay(sleepTime);
+                        remainingDelay -= sleepTime;
+                    }
+                }
+            }
+
+            if (!isTerminated) {
+                System.out.println("所有操作执行完毕");
+                JOptionPane.showMessageDialog(null, "所有粘贴操作已完成", "完成", JOptionPane.INFORMATION_MESSAGE);
+            }
+
+        } catch (AWTException e) {
+            System.err.println("无法创建Robot对象: " + e.getMessage());
+            JOptionPane.showMessageDialog(null, "操作失败：无法模拟键盘操作", "错误", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    // 启动鼠标移动监听线程
+    private static void startMouseMoveListener() {
+        Thread mouseListenerThread = new Thread(() -> {
+            while (!isTerminated) {
+                try {
+                    Point currentMousePos = MouseInfo.getPointerInfo().getLocation();
+                    int xDiff = Math.abs(currentMousePos.x - initialMousePos.x);
+                    int yDiff = Math.abs(currentMousePos.y - initialMousePos.y);
+
+                    if (xDiff > MOUSE_MOVE_THRESHOLD || yDiff > MOUSE_MOVE_THRESHOLD) {
+                        isTerminated = true;
+                    }
+
+                    Thread.sleep(30);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                } catch (HeadlessException e) {
+                }
+            }
+        });
+        mouseListenerThread.setDaemon(true);
+        mouseListenerThread.start();
+    }
+
+    // 自定义圆角边框（当前按钮未使用，若需圆角可复用）
+    static class RoundedBorder implements Border {
+        private int radius;
+
+        RoundedBorder(int radius) {
+            this.radius = radius;
+        }
+
+        public Insets getBorderInsets(Component c) {
+            return new Insets(radius + 1, radius + 1, radius + 2, radius);
+        }
+
+        public boolean isBorderOpaque() {
+            return true;
+        }
+
+        public void paintBorder(Component c, Graphics g, int x, int y, int width, int height) {
+            g.setColor(c.getBackground());
+            g.drawRoundRect(x, y, width - 1, height - 1, radius, radius);
+        }
+    }
+}
